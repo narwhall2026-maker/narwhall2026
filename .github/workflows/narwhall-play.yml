@@ -1,0 +1,65 @@
+name: Narwhall Google Play
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/narwhall-play.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Build the Play variant in a temporary copy
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          cp -R android "$RUNNER_TEMP/play"
+          cd "$RUNNER_TEMP/play"
+          sed -i 's/8\.9\.2/8.13.2/' build.gradle
+          sed -i "s/Sdk 35/Sdk 36/g; s/applicationId 'app.narwhall.beta'/applicationId 'app.narwhall.mobile'/; s/versionCode 1;/versionCode ${GITHUB_RUN_NUMBER};/; s/0.1.0-beta/1.0.$GITHUB_RUN_NUMBER/" app/build.gradle
+          sed -i '1s/ package=.*$/>/; /<uses-sdk /d; s/Narwhall Beta/Narwhall/g' app/src/main/AndroidManifest.xml
+          grep -Fq "applicationId 'app.narwhall.mobile'" app/build.gradle
+          grep -Fq 'https://narwhall.app/' app/src/main/java/app/narwhall/beta/MainActivity.java
+          gradle --no-daemon :app:bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/Narwhall-UNSIGNED.aab"
+      - name: Sign when the private upload key is configured
+        id: sign
+        env:
+          KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.NARWHALL_UPLOAD_KEY || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY" ]]; then
+            echo "name=Narwhall-UNSIGNED" >> "$GITHUB_OUTPUT"
+            echo "Build check only. Add NARWHALL_UPLOAD_KEY and run again before uploading to Play." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$dir/key.pem"
+          unset KEY
+          export STOREPASS=$(openssl rand -hex 32)
+          openssl pkcs12 -export -in "$dir/key.pem" -inkey "$dir/key.pem" -name upload -passout env:STOREPASS -out "$dir/key.p12"
+          jarsigner -keystore "$dir/key.p12" -storepass:env STOREPASS -signedjar Narwhall-Play.aab Narwhall-UNSIGNED.aab upload
+          jarsigner -verify -strict -keystore "$dir/key.p12" -storepass:env STOREPASS Narwhall-Play.aab upload
+          echo "name=Narwhall-Play" >> "$GITHUB_OUTPUT"
+          echo "Signed app.narwhall.mobile version $GITHUB_RUN_NUMBER. Extract the ZIP and use Narwhall-Play.aab for internal testing." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.sign.outputs.name }}
+          path: ${{ steps.sign.outputs.name }}.aab
+          if-no-files-found: error
+          retention-days: 14
