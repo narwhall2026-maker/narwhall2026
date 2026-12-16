@@ -38,7 +38,7 @@ jobs:
       - name: Sign when the private upload key is configured
         id: sign
         env:
-          KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.NARWHALL_UPLOAD_KEY || '' }}
+          KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (secrets.NARWHALL_UPLOAD_KEY || secrets.NARWHALL_UPLODE_KEY) || '' }}
         run: |
           set -euo pipefail
           if [[ -z "$KEY" ]]; then
