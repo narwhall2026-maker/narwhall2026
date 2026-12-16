@@ -29,16 +29,26 @@ jobs:
           cp -R android "$RUNNER_TEMP/play"
           cd "$RUNNER_TEMP/play"
           sed -i 's/8\.9\.2/8.13.2/' build.gradle
-          sed -i "s/Sdk 35/Sdk 36/g; s/applicationId 'app.narwhall.beta'/applicationId 'app.narwhall.mobile'/; s/versionCode 1;/versionCode ${GITHUB_RUN_NUMBER};/; s/0.1.0-beta/1.0.$GITHUB_RUN_NUMBER/" app/build.gradle
+          sed -i "s/Sdk 35/Sdk 36/g; s/applicationId 'app.narwhall.beta'/applicationId 'app.narwhall'/; s/versionCode 1;/versionCode ${GITHUB_RUN_NUMBER};/; s/0.1.0-beta/1.0.$GITHUB_RUN_NUMBER/" app/build.gradle
           sed -i '1s/ package=.*$/>/; /<uses-sdk /d; s/Narwhall Beta/Narwhall/g' app/src/main/AndroidManifest.xml
-          grep -Fq "applicationId 'app.narwhall.mobile'" app/build.gradle
+          grep -Fq "applicationId 'app.narwhall'" app/build.gradle
           grep -Fq 'https://narwhall.app/' app/src/main/java/app/narwhall/beta/MainActivity.java
           gradle --no-daemon :app:bundleRelease
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          manifests = list(Path('app/build/intermediates/bundle_manifest/release').rglob('AndroidManifest.xml'))
+          if not manifests:
+              manifests = list(Path('app/build/intermediates/merged_manifest/release').rglob('AndroidManifest.xml'))
+          if not manifests or any(ET.parse(p).getroot().get('package') != 'app.narwhall' for p in manifests):
+              raise SystemExit('Check release package name')
+          print('Verified release package app.narwhall')
+          PY
           cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/Narwhall-UNSIGNED.aab"
       - name: Sign when the private upload key is configured
         id: sign
         env:
-          KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (secrets.NARWHALL_UPLOAD_KEY || secrets.NARWHALL_UPLODE_KEY) || '' }}
+          KEY: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == '79c1e9179d67f50de779a516f5cdb90df4507ff0')) && github.ref == 'refs/heads/main' && (secrets.NARWHALL_UPLOAD_KEY || secrets.NARWHALL_UPLODE_KEY) || '' }}
         run: |
           set -euo pipefail
           if [[ -z "$KEY" ]]; then
@@ -53,10 +63,10 @@ jobs:
           unset KEY
           export STOREPASS=$(openssl rand -hex 32)
           openssl pkcs12 -export -in "$dir/key.pem" -inkey "$dir/key.pem" -name upload -passout env:STOREPASS -out "$dir/key.p12"
-          jarsigner -keystore "$dir/key.p12" -storepass:env STOREPASS -signedjar Narwhall-Play.aab Narwhall-UNSIGNED.aab upload
-          jarsigner -verify -strict -keystore "$dir/key.p12" -storepass:env STOREPASS Narwhall-Play.aab upload
-          echo "name=Narwhall-Play" >> "$GITHUB_OUTPUT"
-          echo "Signed app.narwhall.mobile version $GITHUB_RUN_NUMBER. Extract the ZIP and use Narwhall-Play.aab for internal testing." >> "$GITHUB_STEP_SUMMARY"
+          jarsigner -keystore "$dir/key.p12" -storepass:env STOREPASS -signedjar Narwhall-Play-Corrected.aab Narwhall-UNSIGNED.aab upload
+          jarsigner -verify -strict -keystore "$dir/key.p12" -storepass:env STOREPASS Narwhall-Play-Corrected.aab upload
+          echo "name=Narwhall-Play-Corrected" >> "$GITHUB_OUTPUT"
+          echo "Signed app.narwhall version $GITHUB_RUN_NUMBER. Extract the ZIP and use Narwhall-Play-Corrected.aab for internal testing." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.sign.outputs.name }}
